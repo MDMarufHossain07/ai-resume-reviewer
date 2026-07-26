@@ -16,7 +16,7 @@ from typing import Literal
 from openai import OpenAI
 from pydantic import BaseModel, ValidationError
 
-client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama", timeout=1800.0)  # 30 min -- local 7B inference on large batches can genuinely take a while
 MODEL_NAME = "deepseek-r1:7b"  # 1.5b produced malformed JSON (unescaped quotes, dropped fields on retry) -- not worth the speed tradeoff
 
 
@@ -142,16 +142,12 @@ class BatchRequirementJudgment(BaseModel):
     judgments: list[RequirementJudgment]
 
 
-def judge_all_requirements(requirement_candidates: list[dict]) -> list[RequirementJudgment]:
+def _judge_batch_once(requirement_candidates: list[dict]) -> list[RequirementJudgment]:
     """
-    Judges ALL JD requirements in a single LLM call, instead of one call per
-    requirement. Much faster on local hardware (1 call instead of N), at the
-    cost of the model potentially giving each requirement slightly less
-    focused attention than it would one at a time.
-
-    `requirement_candidates` is the output of
-    jd_matcher.retrieve_requirement_candidates(): a list of
-    {"requirement": str, "candidates": [(bullet, distance), ...]}
+    Judges a batch of JD requirements in ONE LLM call. Called internally by
+    judge_all_requirements() on smaller sub-batches -- see that function for
+    why batching in smaller chunks matters (repetition-loop risk grows with
+    prompt size/length).
     """
     requirements_block = ""
     for i, item in enumerate(requirement_candidates, 1):
@@ -191,10 +187,7 @@ Respond with ONLY a JSON object, no other text, no markdown formatting, matching
   ... one entry for EVERY requirement listed above, in the same order ...
 ]}}"""
 
-    # Scale token budget with requirement count -- each entry needs room for
-    # its own JSON fields, so a fixed cap risks truncating larger batches
-    # (or, as observed, even smaller ones if the model's reasoning runs long)
-    token_budget = min(4000, 800 + 200 * len(requirement_candidates))
+    token_budget = min(2000, 600 + 250 * len(requirement_candidates))
 
     raw = _call_llm(prompt, max_tokens=token_budget)
     cleaned = clean_llm_json(raw)
@@ -221,6 +214,45 @@ values -- only fix the formatting."""
 
         data = json.loads(cleaned_retry)
         return BatchRequirementJudgment(**data).judgments
+
+
+def judge_all_requirements(requirement_candidates: list[dict], batch_size: int = 6) -> list[RequirementJudgment]:
+    """
+    Public entry point. Splits requirements into smaller sub-batches (default
+    6 at a time) rather than sending everything in one call.
+
+    Why: with a large requirement list in one prompt, the model can fall
+    into a REPETITION LOOP -- repeating the same one or two entries over and
+    over instead of progressing through the list -- until it hits the token
+    limit and produces truncated, unparseable JSON. This was observed on a
+    real ~18-requirement JD. Smaller batches are less prone to this failure
+    mode, need less token headroom (so truncation is also less likely), and
+    if one sub-batch fails even after its internal retry, only THAT chunk's
+    requirements are affected -- not the entire analysis.
+
+    If a sub-batch still fails after its retry, we don't crash the whole
+    request: those requirements get a conservative fallback judgment
+    ("no", with a note that automated judgment failed) rather than losing
+    the rest of the analysis.
+    """
+    all_judgments = []
+    for i in range(0, len(requirement_candidates), batch_size):
+        sub_batch = requirement_candidates[i:i + batch_size]
+        try:
+            all_judgments.extend(_judge_batch_once(sub_batch))
+        except (json.JSONDecodeError, ValidationError) as e:
+            print(f"[DEBUG] Sub-batch {i}-{i+len(sub_batch)} failed even after retry: {e}. Using fallback.")
+            for item in sub_batch:
+                all_judgments.append(
+                    RequirementJudgment(
+                        requirement=item["requirement"],
+                        match="no",
+                        evidence=None,
+                        reasoning="Automated judgment could not be completed for this requirement due to a "
+                                  "technical error -- treat as unverified rather than a confirmed gap.",
+                    )
+                )
+    return all_judgments
 
 
 BANNED_EMBELLISHMENT_WORDS = [
@@ -251,13 +283,27 @@ def _tokens(text: str) -> set[str]:
     return {w for w in words if w not in STOPWORDS and len(w) > 2}
 
 
+def _numbers(text: str) -> set[str]:
+    """Extracts all numeric tokens (including %, and decimals) from text."""
+    return set(re.findall(r"\d+(?:\.\d+)?%?", text))
+
+
 def verify_rewrite(original: str, improved: str) -> list[str]:
     """
     Deterministic (non-LLM) check for the failure patterns we've repeatedly
     observed the model produce despite explicit prompt instructions:
     invented embellishment words, support-verb-to-authority-verb upgrades,
-    and dropped/replaced original content. Returns a list of violation
-    descriptions; an empty list means the rewrite passed.
+    dropped/replaced original content, and FABRICATED NUMBERS/STATISTICS.
+    Returns a list of violation descriptions; an empty list means the
+    rewrite passed.
+
+    The fabricated-number check is the highest priority one here: a fake
+    percentage or statistic is the single most damaging thing this tool
+    could hand someone (the kind of thing that gets caught in an interview),
+    and it was previously enforced ONLY via prompt instructions, which have
+    proven repeatedly unreliable across this project. This check catches it
+    regardless of what the model does, since it doesn't depend on the model
+    following instructions at all.
 
     This exists because prompt-only instructions have proven insufficient
     on their own -- the model keeps finding new ways to embellish despite
@@ -267,6 +313,14 @@ def verify_rewrite(original: str, improved: str) -> list[str]:
     violations = []
     improved_lower = improved.lower()
     original_lower = original.lower()
+
+    original_numbers = _numbers(original)
+    improved_numbers = _numbers(improved)
+    fabricated_numbers = improved_numbers - original_numbers
+    if fabricated_numbers:
+        violations.append(
+            f"contains number(s)/statistic(s) not present in the original: {', '.join(sorted(fabricated_numbers))}"
+        )
 
     for word in BANNED_EMBELLISHMENT_WORDS:
         if re.search(rf"\b{re.escape(word)}\b", improved_lower):

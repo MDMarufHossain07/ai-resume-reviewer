@@ -165,7 +165,8 @@ def _looks_like_title_or_date_line(line: str) -> bool:
     """
     Detects lines that are job titles, company names, or date ranges rather
     than actual achievement bullets -- e.g. "Senior Leasing Agent | Rivertown
-    Properties, Rivertown, NY" or "January 2022 - Present".
+    Properties, Rivertown, NY" or "January 2022 - Present" or "Data Engineer
+    RWE Supply & Trading GmbH" (title-case company line with no separator).
     """
     if "|" in line:  # common "Title | Company, Location" pattern
         return True
@@ -173,6 +174,18 @@ def _looks_like_title_or_date_line(line: str) -> bool:
     has_year_or_present = bool(re.search(r"\b(19|20)\d{2}\b", line)) or "Present" in line
     if has_year_or_present and len(line) < 60:
         return True
+
+    # Title-Case line with no sentence-ending punctuation: job title/company
+    # lines are typically capitalized on nearly every word ("Data Engineer
+    # RWE Supply & Trading GmbH"), while real bullets are normal sentences
+    # with plenty of lowercase function words ("develop", "using", "for").
+    words = line.split()
+    if len(words) >= 2 and not line.rstrip().endswith((".", ",", ";", ":")):
+        capitalized = sum(1 for w in words if w[:1].isupper())
+        cap_ratio = capitalized / len(words)
+        if cap_ratio > 0.7 and len(line) < 80:
+            return True
+
     return False
 
 

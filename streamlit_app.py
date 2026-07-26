@@ -83,7 +83,7 @@ if st.session_state.upload_data and st.button("Analyze", type="primary"):
                     "resume_bullets": bullets_to_send,
                     "job_description": job_description if job_description.strip() else None,
                 },
-                timeout=1500,  # generous timeout -- verification retries can roughly double LLM call count
+                timeout=2000,  # kept above llm_engine's client-side 1800s timeout, so that fires first with more useful error info
             )
             response.raise_for_status()
             st.session_state.analyze_data = response.json()

@@ -18,6 +18,23 @@ embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
     model_name="BAAI/bge-small-en-v1.5"
 )
 
+# Common closing-boilerplate phrases found in real job postings that aren't
+# actual requirements -- e.g. equal-opportunity encouragement lines like
+# "you don't meet all the requirements but still think this is a fit?"
+BOILERPLATE_PHRASES = [
+    "don't meet all the requirements",
+    "do not meet all the requirements",
+    "look forward to receiving your application",
+    "look forward to your application",
+    "we look forward to hearing from you",
+    "equal opportunity employer",
+]
+
+
+def _is_boilerplate(chunk: str) -> bool:
+    lower = chunk.lower()
+    return any(phrase in lower for phrase in BOILERPLATE_PHRASES)
+
 # --- Generic placeholder JD for testing (swap for a real posting later) ---
 SAMPLE_JD = """
 Data Engineer
@@ -46,7 +63,12 @@ HEADER_LINES = {
     "full job description", "job description", "overview", "about the role",
     "responsibilities", "requirements", "qualifications", "about us",
     "what you'll do", "what we're looking for", "who you are",
+    "here you will especially", "tasks", "profile", "your tasks", "your profile",
 }
+
+# Common abbreviations whose periods would otherwise be mistaken for
+# sentence-ending punctuation by the splitter below
+_ABBREVIATIONS = ["e.g.", "i.e.", "etc.", "vs.", "approx."]
 
 
 def chunk_job_description(jd_text: str) -> list[str]:
@@ -76,13 +98,20 @@ def chunk_job_description(jd_text: str) -> list[str]:
             continue
         raw_chunks.append(stripped)
 
-    # Split any multi-sentence chunk into individual sentences
+    # Split any multi-sentence chunk into individual sentences. Abbreviations
+    # like "e.g." are protected first so their periods aren't mistaken for
+    # sentence boundaries (otherwise "platforms, e.g. Databricks, Snowflake"
+    # gets incorrectly split into two fragments at "e.g.").
     chunks = []
     for chunk in raw_chunks:
-        sentences = re.split(r"(?<=[.!?])\s+", chunk)
+        protected = chunk
+        for abbr in _ABBREVIATIONS:
+            protected = protected.replace(abbr, abbr.replace(".", "\u0000"))
+
+        sentences = re.split(r"(?<=[.!?])\s+", protected)
         for sentence in sentences:
-            sentence = sentence.strip()
-            if len(sentence) >= 20:
+            sentence = sentence.replace("\u0000", ".").strip()
+            if len(sentence) >= 20 and not _is_boilerplate(sentence):
                 chunks.append(sentence)
 
     return chunks
