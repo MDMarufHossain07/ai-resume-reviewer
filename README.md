@@ -73,7 +73,7 @@ Every component runs locally — no external API calls, no usage costs.
 ### Installation
 
 ```bash
-git clone <this-repo-url>
+git clone https://github.com/MDMarufHossain07/ai-resume-reviewer.git
 cd ai-resume-reviewer
 
 python -m venv venv
