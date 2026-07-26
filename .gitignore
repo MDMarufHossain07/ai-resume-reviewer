@@ -1,0 +1,20 @@
+# Virtual environment
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# ChromaDB persistent storage -- generated locally, not source
+chroma_db/
+
+# Environment variables (if you add any API keys/secrets later)
+.env
+
+# OS/editor junk
+.vscode/
+.DS_Store
+
+# Sample resume PDFs -- personal data, shouldn't go in a public repo
+sample_resume*.pdf
+*.pdf
