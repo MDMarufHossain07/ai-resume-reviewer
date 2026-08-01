@@ -278,9 +278,26 @@ STOPWORDS = {
 }
 
 
+def _stem(word: str) -> str:
+    """
+    Very lightweight suffix-stripping stemmer -- NOT a real linguistic
+    stemmer, just enough to recognize that "managing"/"managed" or
+    "reports"/"reporting" are the same underlying word for the purposes of
+    the content-overlap check. Without this, a perfectly good rewrite that
+    just changes verb tense could show as low overlap and get wrongly
+    flagged as having dropped content.
+    """
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    for suffix in ("ing", "ed", "es", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: -len(suffix)]
+    return word
+
+
 def _tokens(text: str) -> set[str]:
     words = re.findall(r"[a-zA-Z]+", text.lower())
-    return {w for w in words if w not in STOPWORDS and len(w) > 2}
+    return {_stem(w) for w in words if w not in STOPWORDS and len(w) > 2}
 
 
 def _numbers(text: str) -> set[str]:
