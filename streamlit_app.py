@@ -5,6 +5,7 @@ Calls the FastAPI backend (must be running separately via `uvicorn api:app`).
 
 import streamlit as st
 import requests
+from report_generator import generate_pdf_report
 
 API_URL = "http://127.0.0.1:8000"
 
@@ -139,3 +140,12 @@ if st.session_state.analyze_data:
         if r["applied_advice"]:
             st.caption(f"Applied advice: {r['applied_advice']}")
         st.divider()
+
+    st.divider()
+    pdf_bytes = generate_pdf_report(data)
+    st.download_button(
+        label="Download PDF Report",
+        data=pdf_bytes,
+        file_name="resume_analysis_report.pdf",
+        mime="application/pdf",
+    )
