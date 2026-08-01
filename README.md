@@ -108,6 +108,7 @@ Being upfront about these rather than glossing over them:
 - **Anti-hallucination guardrails catch the failure modes we've specifically tested for** (fabricated numbers/credentials, authority overclaims, banned embellishment words, low content overlap) but are not exhaustive — subtle unstated additions can still occasionally slip through.
 - **Resume parsing heuristics** (section splitting, bullet extraction) are tuned against a handful of real-world resume templates and may not generalize perfectly to every format.
 - **Smaller/faster models** (e.g. `deepseek-r1:1.5b`) were tested for speed but produced unreliable JSON (unescaped quotes, dropped required fields) — `7b` is the current default for reliability.
+- **LLM judgments have inherent run-to-run variance**: temperature is set to 0.0 to minimize this, but the same resume and job description can still occasionally produce somewhat different verdicts between runs, since the underlying model is generative rather than a fixed rule-based classifier. This is a known tradeoff of using an LLM as a judge rather than deterministic scoring.
 
 ## License
 

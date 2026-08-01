@@ -56,7 +56,7 @@ def _call_llm(prompt: str, max_tokens: int = 1200) -> str:
     response = client.chat.completions.create(
         model=MODEL_NAME,
         messages=[{"role": "user", "content": BREVITY_INSTRUCTION + prompt}],
-        temperature=0.1,  # low temperature: we want consistent judgments, not creative variation
+        temperature=0.0,  # as low as possible to reduce (not eliminate) run-to-run variance in judgments
         max_tokens=max_tokens,  # bounds the <think> trace + answer -- an unbounded reasoning
                                  # trace is likely the dominant cause of slow calls, more so
                                  # than prompt length itself

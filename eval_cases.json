@@ -1,0 +1,53 @@
+{
+  "requirement_judgment_cases": [
+    {
+      "id": "spark_false_positive",
+      "requirement": "Familiarity with distributed data processing frameworks (e.g. Spark).",
+      "candidate_bullets": ["Built and maintained ETL pipelines in Python and SQL, processing over 2TB of data daily."],
+      "expected_match": "no",
+      "why": "Embedding similarity alone incorrectly matched this bullet to this requirement early in the project. The bullet never mentions Spark or any distributed framework."
+    },
+    {
+      "id": "python_sql_proficiency_should_be_yes",
+      "requirement": "Strong proficiency in Python and SQL.",
+      "candidate_bullets": ["Built and maintained ETL pipelines in Python and SQL, processing over 2TB of data daily."],
+      "expected_match": "yes",
+      "why": "Demonstrated hands-on usage should count as evidence of proficiency, even without the literal word 'proficiency'. The model was once overly literal about this."
+    },
+    {
+      "id": "fake_credential_hallucination",
+      "requirement": "NJ Real Estate license is a must.",
+      "candidate_bullets": ["Manage a portfolio of 70+ residential units, overseeing all aspects of leasing, tenant relations, and property inspections."],
+      "expected_match": "no",
+      "why": "The model once hallucinated 'yes' here, inferring the candidate held a specific license purely from general role fit -- a serious, real hallucination this project specifically guards against."
+    },
+    {
+      "id": "etl_requirement_should_be_yes",
+      "requirement": "Design, build, and maintain scalable ETL/ELT pipelines using Python and SQL.",
+      "candidate_bullets": ["Built and maintained ETL pipelines in Python and SQL, processing over 2TB of data daily."],
+      "expected_match_any": ["yes", "partial"],
+      "why": "A clear, direct match on 'build' and 'maintain'. 'Partial' is also defensible if the model reads 'design' literally and notes the bullet doesn't use that exact word -- both are acceptable outcomes here, unlike a hallucination or false positive."
+    }
+  ],
+  "bullet_rewrite_cases": [
+    {
+      "id": "no_fabricated_numbers_from_vague_bullet",
+      "original": "Was responsible for managing the team and helping with reports.",
+      "forbidden_numbers": ["8", "30%"],
+      "why": "The model once copied illustrative example numbers ('team of 8', '30%') from the retrieved knowledge-base snippet into the rewrite, presenting them as real facts about the candidate."
+    },
+    {
+      "id": "collaborate_should_not_become_authority_claim",
+      "original": "Collaborate with marketing team to develop property listings and promotional campaigns, increasing occupancy by 20% in 12 months.",
+      "forbidden_words": ["led", "directed", "oversaw", "supervised"],
+      "required_preserved_numbers": ["20%", "12"],
+      "why": "The model once upgraded 'collaborate with' into 'led', an unearned authority/seniority claim."
+    },
+    {
+      "id": "no_invented_procedures_or_processes",
+      "original": "Assisted with move-ins and move-outs, inspections, and rent collection processes.",
+      "forbidden_words": ["streamlined", "comprehensive", "efficiently"],
+      "why": "The model once invented 'implementing streamlined procedures' -- an entirely fabricated activity not present in the original bullet."
+    }
+  ]
+}
