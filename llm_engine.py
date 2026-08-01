@@ -12,9 +12,12 @@ LLM Engine
 
 import re
 import json
+import logging
 from typing import Literal
 from openai import OpenAI
 from pydantic import BaseModel, ValidationError
+
+logger = logging.getLogger(__name__)
 
 client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama", timeout=1800.0)  # 30 min -- local 7B inference on large batches can genuinely take a while
 MODEL_NAME = "deepseek-r1:7b"  # 1.5b produced malformed JSON (unescaped quotes, dropped fields on retry) -- not worth the speed tradeoff
@@ -111,8 +114,8 @@ Respond with ONLY a JSON object, no other text, no markdown formatting, matching
         data = json.loads(cleaned)
         return RequirementJudgment(**data)
     except (json.JSONDecodeError, ValidationError) as e:
-        print(f"\n[DEBUG] First attempt failed to parse. Error: {e}")
-        print(f"[DEBUG] Raw response was:\n{raw}\n")
+        logger.warning(f"judge_requirement: first attempt failed to parse ({e}); retrying with format-only correction")
+        logger.debug(f"judge_requirement: raw response was:\n{raw}")
 
         # IMPORTANT: this retry asks the model to reformat ONLY -- it must not
         # re-derive the judgment from scratch. An earlier version that just
@@ -132,7 +135,7 @@ values (requirement, addressed, evidence, reasoning) -- only fix the formatting.
         raw_retry = _call_llm(retry_prompt)
         cleaned_retry = clean_llm_json(raw_retry)
 
-        print(f"[DEBUG] Retry cleaned response was:\n{cleaned_retry}\n")
+        logger.debug(f"judge_requirement: retry cleaned response was:\n{cleaned_retry}")
 
         data = json.loads(cleaned_retry)  # let this raise if it fails again -- surface the failure
         return RequirementJudgment(**data)
@@ -196,8 +199,8 @@ Respond with ONLY a JSON object, no other text, no markdown formatting, matching
         data = json.loads(cleaned)
         return BatchRequirementJudgment(**data).judgments
     except (json.JSONDecodeError, ValidationError) as e:
-        print(f"\n[DEBUG] Batch judgment failed to parse. Error: {e}")
-        print(f"[DEBUG] Raw response was:\n{raw}\n")
+        logger.warning(f"_judge_batch_once: batch judgment failed to parse ({e}); retrying with format-only correction")
+        logger.debug(f"_judge_batch_once: raw response was:\n{raw}")
 
         retry_prompt = f"""The following text contains a JSON object, but it is
 wrapped in markdown formatting or extra text that makes it invalid JSON.
@@ -210,7 +213,7 @@ code fences, no backticks, and no other text. Do not change any of the
 values -- only fix the formatting."""
         raw_retry = _call_llm(retry_prompt)
         cleaned_retry = clean_llm_json(raw_retry)
-        print(f"[DEBUG] Retry cleaned response was:\n{cleaned_retry}\n")
+        logger.debug(f"_judge_batch_once: retry cleaned response was:\n{cleaned_retry}")
 
         data = json.loads(cleaned_retry)
         return BatchRequirementJudgment(**data).judgments
@@ -241,7 +244,7 @@ def judge_all_requirements(requirement_candidates: list[dict], batch_size: int =
         try:
             all_judgments.extend(_judge_batch_once(sub_batch))
         except (json.JSONDecodeError, ValidationError) as e:
-            print(f"[DEBUG] Sub-batch {i}-{i+len(sub_batch)} failed even after retry: {e}. Using fallback.")
+            logger.error(f"judge_all_requirements: sub-batch {i}-{i+len(sub_batch)} failed even after retry ({e}); using fallback 'no' judgment for these requirements")
             for item in sub_batch:
                 all_judgments.append(
                     RequirementJudgment(
@@ -464,8 +467,8 @@ Respond with ONLY a JSON object, no other text, no markdown formatting, matching
         data = json.loads(cleaned)
         return BulletRewrite(**data)
     except (json.JSONDecodeError, ValidationError) as e:
-        print(f"\n[DEBUG] Rewrite failed to parse. Error: {e}")
-        print(f"[DEBUG] Raw response was:\n{raw}\n")
+        logger.warning(f"_rewrite_bullet_once: rewrite failed to parse ({e}); retrying with format-only correction")
+        logger.debug(f"_rewrite_bullet_once: raw response was:\n{raw}")
 
         retry_prompt = f"""The following text contains a JSON object, but it is
 wrapped in markdown formatting or extra text that makes it invalid JSON.
@@ -478,7 +481,7 @@ code fences, no backticks, and no other text. Do not change any of the
 values -- only fix the formatting."""
         raw_retry = _call_llm(retry_prompt)
         cleaned_retry = clean_llm_json(raw_retry)
-        print(f"[DEBUG] Retry cleaned response was:\n{cleaned_retry}\n")
+        logger.debug(f"_rewrite_bullet_once: retry cleaned response was:\n{cleaned_retry}")
 
         data = json.loads(cleaned_retry)
         return BulletRewrite(**data)
@@ -506,8 +509,8 @@ def rewrite_bullet(original_bullet: str, best_practice_snippets: list[str]) -> B
     if not violations:
         return rewrite
 
-    print(f"\n[VERIFY] Rewrite failed content check: {violations}")
-    print(f"[VERIFY] Rejected rewrite was: {rewrite.improved}\n")
+    logger.warning(f"rewrite_bullet: rewrite failed content check: {violations}")
+    logger.debug(f"rewrite_bullet: rejected rewrite was: {rewrite.improved}")
 
     snippets_text = "\n".join(f"- {s}" for s in best_practice_snippets)
     violations_text = "\n".join(f"- {v}" for v in violations)
@@ -539,7 +542,7 @@ Respond with ONLY a JSON object, no other text, no markdown formatting, matching
         data = json.loads(cleaned)
         corrected = BulletRewrite(**data)
     except (json.JSONDecodeError, ValidationError) as e:
-        print(f"[VERIFY] Correction attempt failed to parse: {e}. Falling back to original.")
+        logger.error(f"rewrite_bullet: correction attempt failed to parse ({e}); falling back to original bullet")
         return BulletRewrite(
             original=original_bullet,
             improved=original_bullet,
@@ -549,7 +552,7 @@ Respond with ONLY a JSON object, no other text, no markdown formatting, matching
 
     remaining_violations = verify_rewrite(original_bullet, corrected.improved)
     if remaining_violations:
-        print(f"[VERIFY] Correction still has violations: {remaining_violations}. Falling back to original.")
+        logger.error(f"rewrite_bullet: correction still has violations ({remaining_violations}); falling back to original bullet")
         return BulletRewrite(
             original=original_bullet,
             improved=original_bullet,

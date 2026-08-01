@@ -20,6 +20,16 @@ from knowledge_base import query_best_practices
 from jd_matcher import chunk_job_description, retrieve_requirement_candidates
 from llm_engine import judge_all_requirements, rewrite_bullet, RequirementJudgment, BulletRewrite
 
+# IMPORTANT: configure_logging() must run AFTER the imports above, not
+# before. Importing knowledge_base/jd_matcher is what first pulls in
+# chromadb -> sentence_transformers -> huggingface_hub, and huggingface_hub
+# sets its own logger's level as part of its internal setup the first time
+# it's imported. If we configure our logging BEFORE that import happens,
+# huggingface_hub's own setup silently overwrites the level we set,
+# undoing our suppression of its noisy rate-limit reminder.
+from logging_config import configure_logging
+configure_logging()
+
 app = FastAPI(title="AI Resume Reviewer")
 
 
