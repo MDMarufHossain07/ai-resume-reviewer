@@ -5,6 +5,12 @@ venv/
 __pycache__/
 *.pyc
 
+# pytest cache
+.pytest_cache/
+
+# Log files -- generated at runtime by logging_config.py
+*.log
+
 # ChromaDB persistent storage -- generated locally, not source
 chroma_db/
 

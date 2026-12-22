@@ -37,7 +37,12 @@ def configure_logging(level: int = logging.INFO) -> None:
     # the scenes by sentence-transformers/chromadb (checking Hugging Face
     # for model file updates) gets logged at INFO level too, burying our own
     # actual application warnings/errors in unrelated network noise.
-    NOISY_LOGGERS = ["httpx", "httpcore", "urllib3", "sentence_transformers", "chromadb"]
+    # httpx2/httpcore2 are what the ollama client (behind LangChain's
+    # ChatOllama) uses -- without them here, every LLM call logs an INFO line.
+    NOISY_LOGGERS = [
+        "httpx", "httpcore", "httpx2", "httpcore2", "urllib3",
+        "sentence_transformers", "chromadb",
+    ]
     for name in NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
 

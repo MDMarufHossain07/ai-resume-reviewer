@@ -15,7 +15,8 @@ Run with:
 import json
 import sys
 
-from llm_engine import judge_requirement, rewrite_bullet
+from llm_engine import judge_requirement
+from pipeline import rewrite_bullet
 from knowledge_base import query_best_practices
 
 

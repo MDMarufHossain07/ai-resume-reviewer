@@ -1,26 +1,51 @@
 """
 LLM Engine
-- Calls DeepSeek-R1 (via local Ollama) to make judgment calls that pure
-  embedding similarity can't reliably make (e.g. "does this resume bullet
-  ACTUALLY demonstrate this specific requirement, or just share domain
-  vocabulary?")
+- Calls DeepSeek-R1 (via local Ollama, through LangChain's ChatOllama) to
+  make judgment calls that pure embedding similarity can't reliably make
+  (e.g. "does this resume bullet ACTUALLY demonstrate this specific
+  requirement, or just share domain vocabulary?")
 - Strips the <think>...</think> reasoning trace that R1 emits before its
   answer
 - Validates the response against a Pydantic schema, retrying once with a
   correction prompt if the model doesn't return valid JSON
+
+This module holds the individual LLM steps (prompts + parsing). How those
+steps are wired together -- including the generate -> verify -> correct ->
+fallback loop for rewrites -- lives in pipeline.py as LangGraph graphs.
 """
 
 import re
 import json
 import logging
 from typing import Literal
-from openai import OpenAI
+from langchain_core.messages import HumanMessage
+from langchain_ollama import ChatOllama
 from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
 
-client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama", timeout=1800.0)  # 30 min -- local 7B inference on large batches can genuinely take a while
+OLLAMA_BASE_URL = "http://localhost:11434"
 MODEL_NAME = "deepseek-r1:7b"  # 1.5b produced malformed JSON (unescaped quotes, dropped fields on retry) -- not worth the speed tradeoff
+TEMPERATURE = 0.0  # as low as possible to reduce (not eliminate) run-to-run variance in judgments
+
+# Why ChatOllama rather than the raw client: it gives the rest of the code a
+# standard LangChain chat-model interface, so swapping DeepSeek-R1 for
+# another model (local or hosted) is a change here only.
+#
+# reasoning is left at None (the model's default) on purpose: R1 then keeps
+# its <think> block inline in the content, which strip_think_tags() removes
+# -- the same output shape the prompts and eval cases were tuned against.
+#
+# We deliberately do NOT use with_structured_output() here. Constraining a
+# small local reasoning model's output format changes its behaviour, and the
+# existing parse-then-format-only-retry path is what the eval cases were
+# validated against.
+llm = ChatOllama(
+    model=MODEL_NAME,
+    base_url=OLLAMA_BASE_URL,
+    temperature=TEMPERATURE,
+    client_kwargs={"timeout": 1800.0},  # 30 min -- local 7B inference on large batches can genuinely take a while
+)
 
 
 # --- Output schema ---
@@ -56,15 +81,16 @@ BREVITY_INSTRUCTION = (
 
 
 def _call_llm(prompt: str, max_tokens: int = 1200) -> str:
-    response = client.chat.completions.create(
-        model=MODEL_NAME,
-        messages=[{"role": "user", "content": BREVITY_INSTRUCTION + prompt}],
-        temperature=0.0,  # as low as possible to reduce (not eliminate) run-to-run variance in judgments
-        max_tokens=max_tokens,  # bounds the <think> trace + answer -- an unbounded reasoning
-                                 # trace is likely the dominant cause of slow calls, more so
-                                 # than prompt length itself
+    response = llm.invoke(
+        [HumanMessage(content=BREVITY_INSTRUCTION + prompt)],
+        options={
+            "temperature": TEMPERATURE,
+            "num_predict": max_tokens,  # bounds the <think> trace + answer -- an unbounded reasoning
+                                        # trace is likely the dominant cause of slow calls, more so
+                                        # than prompt length itself
+        },
     )
-    return response.choices[0].message.content
+    return response.content
 
 
 def judge_requirement(requirement: str, candidate_bullets: list[str]) -> RequirementJudgment:
@@ -487,38 +513,26 @@ values -- only fix the formatting."""
         return BulletRewrite(**data)
 
 
-def rewrite_bullet(original_bullet: str, best_practice_snippets: list[str]) -> BulletRewrite:
+def correct_rewrite(
+    original_bullet: str,
+    previous_improved: str,
+    violations: list[str],
+    best_practice_snippets: list[str],
+) -> BulletRewrite:
     """
-    Public entry point for bullet rewriting. Wraps _rewrite_bullet_once with
-    a deterministic content check (verify_rewrite) since prompt instructions
-    alone have repeatedly proven insufficient to prevent embellishment.
-
-    Flow:
-    1. Generate a rewrite.
-    2. Verify it. If clean, return it.
-    3. If violations found, retry ONCE with the specific violations named
-       explicitly (more targeted than a generic "try again").
-    4. If the retry still has violations, fall back to returning the
-       ORIGINAL bullet unchanged, with a note explaining why -- a safe,
-       honest default is better than risking a hallucinated rewrite
-       reaching the user.
+    One targeted correction attempt: re-prompts the model with the SPECIFIC
+    violations verify_rewrite() found (more targeted than a generic "try
+    again"). Raises json.JSONDecodeError / ValidationError if the response
+    can't be parsed -- the caller (the rewrite graph in pipeline.py) decides
+    what to do about that.
     """
-    rewrite = _rewrite_bullet_once(original_bullet, best_practice_snippets)
-    violations = verify_rewrite(original_bullet, rewrite.improved)
-
-    if not violations:
-        return rewrite
-
-    logger.warning(f"rewrite_bullet: rewrite failed content check: {violations}")
-    logger.debug(f"rewrite_bullet: rejected rewrite was: {rewrite.improved}")
-
     snippets_text = "\n".join(f"- {s}" for s in best_practice_snippets)
     violations_text = "\n".join(f"- {v}" for v in violations)
     correction_prompt = f"""You previously rewrote this resume bullet, but the
 rewrite has specific problems that must be fixed.
 
 Original bullet: "{original_bullet}"
-Your previous rewrite: "{rewrite.improved}"
+Your previous rewrite: "{previous_improved}"
 
 Problems with your rewrite:
 {violations_text}
@@ -537,30 +551,22 @@ Respond with ONLY a JSON object, no other text, no markdown formatting, matching
 
     raw = _call_llm(correction_prompt)
     cleaned = clean_llm_json(raw)
+    data = json.loads(cleaned)
+    return BulletRewrite(**data)
 
-    try:
-        data = json.loads(cleaned)
-        corrected = BulletRewrite(**data)
-    except (json.JSONDecodeError, ValidationError) as e:
-        logger.error(f"rewrite_bullet: correction attempt failed to parse ({e}); falling back to original bullet")
-        return BulletRewrite(
-            original=original_bullet,
-            improved=original_bullet,
-            applied_advice="Automatic rewrite could not be safely verified; showing original unchanged.",
-            reasoning=f"Verification failed: {'; '.join(violations)}",
-        )
 
-    remaining_violations = verify_rewrite(original_bullet, corrected.improved)
-    if remaining_violations:
-        logger.error(f"rewrite_bullet: correction still has violations ({remaining_violations}); falling back to original bullet")
-        return BulletRewrite(
-            original=original_bullet,
-            improved=original_bullet,
-            applied_advice="Automatic rewrite could not be safely verified after retry; showing original unchanged.",
-            reasoning=f"Remaining issues: {'; '.join(remaining_violations)}",
-        )
-
-    return corrected
+def fallback_rewrite(original_bullet: str, applied_advice: str, reasoning: str) -> BulletRewrite:
+    """
+    The safe default when a rewrite can't be verified: return the ORIGINAL
+    bullet unchanged, with a note explaining why. An honest unchanged bullet
+    is better than risking a hallucinated rewrite reaching the user.
+    """
+    return BulletRewrite(
+        original=original_bullet,
+        improved=original_bullet,
+        applied_advice=applied_advice,
+        reasoning=reasoning,
+    )
 
 
 if __name__ == "__main__":
@@ -608,8 +614,9 @@ if __name__ == "__main__":
             print(f"    evidence: {j.evidence}")
         print()
 
-    # --- Test bullet rewriting ---
+    # --- Test bullet rewriting (via the LangGraph rewrite graph) ---
     from knowledge_base import query_best_practices
+    from pipeline import rewrite_bullet
 
     print("\n\n--- Bullet rewriting test ---")
     weak_bullet = "Was responsible for managing the team and helping with reports."

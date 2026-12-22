@@ -1,6 +1,6 @@
 # AI Resume Reviewer
 
-An AI-powered resume reviewer built with **DeepSeek-R1 + RAG**, running entirely locally and free — no API keys, no cloud costs, no data leaving your machine.
+An AI-powered resume reviewer built with **DeepSeek-R1 + RAG**, orchestrated with **LangGraph**, running entirely locally and free — no API keys, no cloud costs, no data leaving your machine.
 
 Upload a resume, optionally paste a job description, and get:
 - A gap analysis against specific job requirements (not just keyword matching — an LLM judges whether each requirement is *genuinely* demonstrated)
@@ -40,6 +40,34 @@ Embedding similarity alone reliably confuses "same general topic" with "this spe
                                                 hallucination check
 ```
 
+### Pipeline orchestration (LangGraph)
+
+The analysis flow and the rewrite guardrail are LangGraph state graphs ([pipeline.py](pipeline.py)). Every branch, including every failure path, is a named edge that is tested on its own ([test_pipeline.py](test_pipeline.py)).
+
+**Analysis graph:** the job-description branch is skipped entirely when no JD is given.
+
+```mermaid
+graph TD;
+    START([start]) -. JD given .-> chunk_jd;
+    START -. no JD .-> rewrite_bullets;
+    chunk_jd --> retrieve_candidates --> judge_requirements --> rewrite_bullets;
+    rewrite_bullets --> summarize --> END([end]);
+```
+
+**Rewrite graph** (runs once per weak bullet): a rewrite only reaches the user if it passes the deterministic check; otherwise the original bullet is returned with an explanation.
+
+```mermaid
+graph TD;
+    START([start]) --> generate --> verify;
+    verify -. clean .-> accept --> END([end]);
+    verify -. violations, retries left .-> correct;
+    correct -. parsed .-> verify;
+    correct -. unparseable .-> fallback;
+    verify -. violations, no retries left .-> fallback --> END;
+```
+
+LangChain is used only where it adds a standard interface: `ChatOllama` for the model (so swapping models is a one-line change in [llm_engine.py](llm_engine.py)) and a `BaseRetriever` over the best-practices knowledge base. Prompts and JSON parsing stay hand-written, because the eval cases were tuned against them. Run `python pipeline.py` to print both graphs.
+
 ## Features
 
 - **PDF parsing** with automatic OCR fallback for scanned/image-based resumes (PyMuPDF + Tesseract)
@@ -60,6 +88,8 @@ Embedding similarity alone reliably confuses "same general topic" with "this spe
 | Embeddings | `BAAI/bge-small-en-v1.5` (via `sentence-transformers`) | Runs locally on CPU, no API key |
 | Vector store | ChromaDB | Local, persistent for the knowledge base; ephemeral for per-session job descriptions |
 | LLM | DeepSeek-R1 7B (via Ollama) | Local reasoning model, no API cost |
+| Orchestration | LangGraph | Generate → verify → correct → fallback loop and the analysis flow as explicit, testable state graphs |
+| LLM / retriever interface | LangChain (`langchain-ollama`, `langchain-core`) | Standard model and retriever interfaces; the model can be swapped without touching the pipeline |
 
 Every component runs locally — no external API calls, no usage costs.
 
@@ -98,6 +128,16 @@ streamlit run streamlit_app.py
 ```
 
 Streamlit should open automatically at `http://localhost:8501`.
+
+### Testing
+
+```bash
+# Unit tests -- no Ollama needed (the LLM is mocked in the pipeline tests)
+pytest test_resume_parser.py test_jd_matcher.py test_verify_rewrite.py test_pipeline.py
+
+# Eval harness -- runs the real model against known failure cases (needs Ollama)
+python run_eval.py
+```
 
 ## Known limitations
 
